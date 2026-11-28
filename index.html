@@ -59,8 +59,8 @@
       <section class="navigation" aria-labelledby="navTitle">
         <h2 id="navTitle">Choose Navigation App</h2>
         <div id="providers" class="providers" role="group" aria-label="Navigation app">
-          <button data-provider="google" aria-pressed="true"><span aria-hidden="true" class="app-icon google"></span>Google Maps<span class="external" aria-hidden="true"></span></button>
           <button data-provider="waze" aria-pressed="false"><span aria-hidden="true" class="app-icon waze"><span></span></span>Waze<span class="external" aria-hidden="true"></span></button>
+          <button data-provider="google" aria-pressed="true"><span aria-hidden="true" class="app-icon google"></span>Google Maps<span class="external" aria-hidden="true"></span></button>
           <button data-provider="apple" aria-pressed="false"><span aria-hidden="true" class="app-icon apple"><span class="direction"></span></span>Apple Maps<span class="external" aria-hidden="true"></span></button>
         </div>
       </section>
@@ -86,6 +86,7 @@
       <input id="restoreFile" type="file" accept=".json,application/json" hidden>
     </div>
     <p id="backupRestoreStatus" class="message" role="status"></p>
+    <button class="saved-close-bottom" type="button" data-close="savedDialog" aria-label="Close saved pins">×</button>
   </dialog>
 
   <dialog id="editNameDialog" aria-labelledby="editNameTitle">
