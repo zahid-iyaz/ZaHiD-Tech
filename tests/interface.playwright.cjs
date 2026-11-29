@@ -66,7 +66,9 @@ test("Stage 1 interface on mobile viewports", async t => {
 
       const providers = page.locator("#providers button");
       await expect(providers).toHaveText(["Waze", "Google Maps", "Apple Maps"]);
-      await expect(providers.nth(1)).toHaveAttribute("aria-pressed", "true");
+      await expect(providers.nth(0)).toHaveAttribute("aria-pressed", "true");
+      await expect(providers.nth(1)).toHaveAttribute("aria-pressed", "false");
+      await expect(providers.nth(2)).toHaveAttribute("aria-pressed", "false");
       const boxes = await Promise.all((await providers.all()).map(button => button.boundingBox()));
       assert.ok(boxes[0].x < boxes[1].x && boxes[1].x < boxes[2].x);
 
@@ -315,6 +317,8 @@ test("GPS, visibility, manual selection and map fitting stay in sync", async t =
   const sendFix = point => page.evaluate(point => window.sendFix(point), point);
   const navigateTo = point => "https://www.google.com/maps/dir/?api=1&destination=" +
     encodeURIComponent(`${point.lat},${point.lng}`) + "&travelmode=driving";
+  const navigate = page.locator("#navigate");
+  const providers = page.locator("#providers button");
   const pointsInMap = () => page.evaluate(() => map.getBounds().contains(gpsDot.getLatLng()) &&
     map.getBounds().contains(destinationMarker.getLatLng()));
 
@@ -328,6 +332,11 @@ test("GPS, visibility, manual selection and map fitting stay in sync", async t =
   await expect(label).toHaveText("NEAREST PIN");
   await expect(panel).toHaveText("Pin 7");
   await expect(blue).toHaveCount(0);
+  const firstPoint = encodeURIComponent(`${first.lat},${first.lng}`);
+  const waze = `https://www.waze.com/ul?ll=${firstPoint}&navigate=yes`;
+  const apple = `https://maps.apple.com/?daddr=${firstPoint}&dirflg=d`;
+  await expect(providers.nth(0)).toHaveAttribute("aria-pressed", "true");
+  await expect(navigate).toHaveAttribute("href", waze);
   assert.equal(await pointsInMap(), true);
   const pinkBox = await pink.boundingBox();
   const redBox = await red.boundingBox();
@@ -351,6 +360,31 @@ test("GPS, visibility, manual selection and map fitting stay in sync", async t =
   const settings = page.getByRole("button", { name: "Settings" });
   const all = page.getByRole("switch", { name: "Show All Saved Pins" });
   const closeSettings = page.getByRole("button", { name: "Close settings" });
+  const savedDialog = page.getByRole("dialog", { name: "Saved pins" });
+  const showAll = savedDialog.getByRole("button", { name: "Show All on Map" });
+  const hideOthers = savedDialog.getByRole("button", { name: "Hide All Other Pins" });
+
+  await openSaved(page);
+  await showAll.tap();
+  await expect(savedDialog).toBeHidden();
+  await expect(blue).toHaveCount(2);
+  await expect(pink).toHaveText("9");
+  assert.equal(await storedData(page), rawLocations);
+  await settings.tap();
+  await expect(all).toHaveAttribute("aria-checked", "true");
+  await closeSettings.tap();
+
+  await page.evaluate(() => map.stop().setView([40, -1], 8, { animate: false }));
+  assert.equal(await pointsInMap(), false);
+  await openSaved(page);
+  await hideOthers.tap();
+  await expect(savedDialog).toBeHidden();
+  await expect(blue).toHaveCount(0);
+  await expect(pink).toHaveText("9");
+  await expect(red).toHaveCount(1);
+  assert.equal(await pointsInMap(), true);
+  assert.equal(await storedData(page), rawLocations);
+
   await settings.tap();
   await expect(all).toHaveAttribute("aria-checked", "false");
   await all.tap();
@@ -359,6 +393,9 @@ test("GPS, visibility, manual selection and map fitting stay in sync", async t =
   await expect(blue).toHaveCount(2);
   await expect(pink).toHaveText("9");
   assert.equal(await storedData(page), rawLocations);
+  await openSaved(page);
+  await expect(hideOthers).toBeVisible();
+  await savedDialog.getByRole("button", { name: "Close saved pins" }).first().tap();
   await page.reload();
   await expect(blue).toHaveCount(3);
   await expect(pink).toHaveCount(0);
@@ -371,12 +408,39 @@ test("GPS, visibility, manual selection and map fitting stay in sync", async t =
   await expect(blue).toHaveCount(0);
   assert.equal(await storedData(page), rawLocations);
 
+  // Repeat the list-toggle cycle after switching Settings off.
+  await openSaved(page);
+  await showAll.tap();
+  await expect(savedDialog).toBeHidden();
+  await expect(blue).toHaveCount(2);
+  await openSaved(page);
+  await hideOthers.tap();
+  await expect(savedDialog).toBeHidden();
+  await expect(blue).toHaveCount(0);
+  assert.equal(await storedData(page), rawLocations);
+
   await openSaved(page);
   await page.locator(".pin-choice").first().tap();
   await expect(label).toHaveText("SELECTED PIN");
   await expect(pink).toHaveText("7");
   await expect(panel).toHaveText("Pin 7");
-  await expect(page.locator("#navigate")).toHaveAttribute("href", navigateTo(first));
+  await expect(navigate).toHaveAttribute("href", waze);
+  for (const [index, url] of [[1, navigateTo(first)], [2, apple], [0, waze], [1, navigateTo(first)]]) {
+    await providers.nth(index).tap();
+    await expect(page.locator('#providers [aria-pressed="true"]')).toHaveCount(1);
+    await expect(providers.nth(index)).toHaveAttribute("aria-pressed", "true");
+    await expect(navigate).toHaveAttribute("href", url);
+  }
+  await openSaved(page);
+  await showAll.tap();
+  await expect(blue).toHaveCount(2);
+  await expect(label).toHaveText("SELECTED PIN");
+  await openSaved(page);
+  await hideOthers.tap();
+  await expect(blue).toHaveCount(0);
+  await expect(pink).toHaveText("7");
+  assert.equal(await pointsInMap(), true);
+  assert.equal(await storedData(page), rawLocations);
   assert.equal(await pointsInMap(), true);
   await sendFix(second);
   await expect(pink).toHaveText("7");
@@ -416,12 +480,12 @@ test("GPS, visibility, manual selection and map fitting stay in sync", async t =
   assert.deepEqual(JSON.parse(await storedData(page)), { pins: locations.pins, nextNumber: 23 });
 });
 
-test("The v11 worker updates while two v10 clients remain open and works offline", async t => {
+test("The v12 worker updates while two v11 clients remain open and works offline", async t => {
   const browser = await launchBrowser();
   t.after(() => browser.close());
-  let release = 10;
+  let release = 11;
   const legacyWorker = `
-    const name = \`zahid-tech-shell-\${self.registration.scope}-v10\`;
+    const name = \`zahid-tech-shell-\${self.registration.scope}-v11\`;
     const index = new URL("./index.html", self.registration.scope);
     self.addEventListener("install", event => event.waitUntil(caches.open(name).then(cache => cache.add(index))));
     self.addEventListener("activate", event => event.waitUntil(self.clients.claim()));
@@ -448,8 +512,8 @@ test("The v11 worker updates while two v10 clients remain open and works offline
     }
     const [path, type] = asset;
     let body;
-    if (release === 10 && path === "sw.js") body = legacyWorker;
-    else if (release === 10 && path === "index.html") body = "<!doctype html><title>ZaHiD Tech v10 fixture</title>";
+    if (release === 11 && path === "sw.js") body = legacyWorker;
+    else if (release === 11 && path === "index.html") body = "<!doctype html><title>ZaHiD Tech v11 fixture</title>";
     else body = await readFile(join(__dirname, "..", path));
     response.writeHead(200, { "content-type": type, "cache-control": "max-age=600" }).end(body);
   });
@@ -470,25 +534,25 @@ test("The v11 worker updates while two v10 clients remain open and works offline
   await expect.poll(() => first.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
   const second = await context.newPage();
   await second.goto(origin);
-  await expect(second).toHaveTitle("ZaHiD Tech v10 fixture");
-  assert.deepEqual(await first.evaluate(() => caches.keys()), [`zahid-tech-shell-${origin}-v10`]);
+  await expect(second).toHaveTitle("ZaHiD Tech v11 fixture");
+  assert.deepEqual(await first.evaluate(() => caches.keys()), [`zahid-tech-shell-${origin}-v11`]);
   await second.evaluate(() => {
     window.updated = false;
     navigator.serviceWorker.addEventListener("controllerchange", () => { window.updated = true; }, { once: true });
   });
 
-  release = 11;
+  release = 12;
   await first.evaluate(async () => {
     const registration = await navigator.serviceWorker.ready;
     await registration.update();
   });
-  await expect.poll(() => first.evaluate(() => caches.keys())).toEqual([`zahid-tech-shell-${origin}-v11`]);
+  await expect.poll(() => first.evaluate(() => caches.keys())).toEqual([`zahid-tech-shell-${origin}-v12`]);
   await expect.poll(() => second.evaluate(() => window.updated)).toBe(true);
   for (const path of Object.keys(shellAssets).filter(path => path !== "/" && path !== "/sw.js")) {
-    assert.ok(requested.has(`${path}?shell=v11`), `Missing versioned shell request for ${path}`);
+    assert.ok(requested.has(`${path}?shell=v12`), `Missing versioned shell request for ${path}`);
   }
-  await expect(first).toHaveTitle("ZaHiD Tech v10 fixture");
-  await expect(second).toHaveTitle("ZaHiD Tech v10 fixture");
+  await expect(first).toHaveTitle("ZaHiD Tech v11 fixture");
+  await expect(second).toHaveTitle("ZaHiD Tech v11 fixture");
   await context.setOffline(true);
   await second.reload();
   await expect(second.getByRole("heading", { name: "ZaHiD Tech", exact: true })).toBeVisible();
