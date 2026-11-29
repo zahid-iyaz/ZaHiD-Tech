@@ -168,6 +168,12 @@ h2 { font-size: clamp(16px, 4vw, 34px); letter-spacing: -.025em; }
 .reading { display: grid; grid-template-columns: 40% 60%; align-items: center; margin-top: clamp(9px, 2.5vw, 22px); }
 #pinName { color: var(--green); font-size: clamp(24px, 9vw, 76px); line-height: 1; letter-spacing: -.045em; overflow-wrap: anywhere; }
 #pinName.is-empty { font-size: clamp(20px, 5.8vw, 48px); }
+.pin-summary, .pin-label { min-width: 0; overflow-wrap: anywhere; }
+#pinName:not(.is-empty), .pin-label { text-transform: uppercase; }
+#pinName.has-postcode { font-size: clamp(16px, 4.4vw, 38px); line-height: 1.15; }
+.pin-label, .pin-area, .pin-custom, .pin-lookup-state { display: block; overflow-wrap: anywhere; }
+.pin-area, .pin-custom { margin-top: 2px; }
+.pin-lookup-state { color: #46566e; margin-top: 3px; }
 .distance { padding-left: 9%; border-left: 1px solid #a6cbb3; }
 .distance strong { display: block; font-size: clamp(15px, 5.55vw, 47px); line-height: 1.12; letter-spacing: -.035em; }
 .distance small { display: block; margin-top: 3px; color: #46566e; font-size: clamp(12px, 2.9vw, 24px); font-weight: 650; }
@@ -216,6 +222,10 @@ dialog button { min-height: 44px; padding: 5px 10px; border: 1px solid #c8d6eb; 
 .dialog-heading button, .saved-close-bottom { min-width: 44px; font-size: 24px; }
 .saved-close-bottom { display: block; margin: 12px auto 0; }
 #savedDialog, #exportDialog { max-height: 80svh; overflow: auto; }
+#savedPostcodeSettings { margin-bottom: 12px; }
+#postcodeSettings { margin-top: 8px; }
+#postcodeDialog p { margin-bottom: 10px; }
+#postcodeDialog .list-actions { margin-bottom: 0; }
 #exportLocations { display: block; margin-top: 8px; }
 .export-options { display: grid; gap: 8px; }
 .export-options button { display: grid; text-align: left; }
