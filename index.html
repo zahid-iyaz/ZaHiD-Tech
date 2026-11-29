@@ -40,12 +40,12 @@
         <button id="recenter" class="map-button" aria-label="Show my live location" title="Show my live location"><span class="target" aria-hidden="true"></span></button>
       </div>
       <button id="saveBtn" class="save" type="button">+ SAVE LOCATION</button>
-      <div id="notice" class="notice" role="status" aria-atomic="true"></div>
       <div id="mapStatus" class="map-note" hidden></div>
     </section>
 
     <div class="panel">
       <section class="nearest-card" aria-labelledby="cardTitle">
+        <button id="fitDestination" class="fit-destination" type="button" aria-label="Bring the current location and destination into view" disabled></button>
         <div class="card-heading">
           <span class="target" aria-hidden="true"></span>
           <h2 id="cardTitle">Nearest Saved Location</h2>
@@ -70,6 +70,7 @@
       </div>
       <button id="copyDestination" type="button" hidden>Copy destination coordinates</button>
       <p id="message" class="message" role="status"></p>
+      <p id="notice" class="notice" role="status" aria-atomic="true"></p>
     </div>
   </main>
 
@@ -86,7 +87,19 @@
       <input id="restoreFile" type="file" accept=".json,application/json" hidden>
     </div>
     <p id="backupRestoreStatus" class="message" role="status"></p>
+    <button id="exportLocations" type="button" aria-haspopup="dialog">Export Saved Locations</button>
     <button class="saved-close-bottom" type="button" data-close="savedDialog" aria-label="Close saved pins">×</button>
+  </dialog>
+
+  <dialog id="exportDialog" aria-labelledby="exportTitle">
+    <div class="dialog-heading"><h2 id="exportTitle">Export Saved Locations</h2><button type="button" data-close="exportDialog" aria-label="Close export options">×</button></div>
+    <div class="export-options">
+      <button id="exportKml" type="button"><strong>KML</strong><small>Google Earth and Google My Maps</small></button>
+      <button id="exportGpx" type="button"><strong>GPX</strong><small>Compatible GPS and navigation software</small></button>
+      <button id="exportCsv" type="button"><strong>CSV</strong><small>Microsoft Excel, Numbers and Google Sheets</small></button>
+      <button id="exportJson" type="button"><strong>JSON</strong><small>ZaHiD Tech backup and restore</small></button>
+    </div>
+    <p id="exportStatus" class="message" role="status"></p>
   </dialog>
 
   <dialog id="editNameDialog" aria-labelledby="editNameTitle">
@@ -109,6 +122,7 @@
   <dialog id="settingsDialog" aria-labelledby="settingsTitle">
     <div class="dialog-heading"><h2 id="settingsTitle">Settings</h2><button data-close="settingsDialog" aria-label="Close settings">×</button></div>
     <button id="manage" class="manage">Saved pins</button>
+    <button id="showAllPins" type="button" role="switch" aria-checked="false">Show All Saved Pins<span class="switch" aria-hidden="true"></span></button>
     <h3>Install on iPhone</h3>
     <p>Open ZaHiD Tech in Safari, tap Share, then Add to Home Screen.</p>
     <p>Pins are stored on this device. OpenStreetMap tiles require an internet connection.</p>
