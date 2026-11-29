@@ -26,7 +26,7 @@ let foregroundVisit = 0;
 let watchGeneration = 0;
 let manualNumber = null;
 let announcedNearest;
-let provider = "google";
+let provider = "waze";
 const markers = new Map();
 
 function message(text) {
@@ -131,6 +131,7 @@ function render() {
   syncMarkers();
   if (map && here && destination && !fittedInitialPair) fitDestination();
   $("fitDestination").disabled = !map || (!here && !destination);
+  $("fit").disabled = !map || (!showAllPins && !saved.pins.length);
   if (nearest?.number !== announcedNearest) {
     announcedNearest = nearest?.number;
     notifyNearest(nearest);
@@ -510,7 +511,6 @@ function editPinName(pin) {
 function renderList() {
   $("pinList").replaceChildren();
   $("empty").hidden = saved.pins.length > 0;
-  $("fit").disabled = !map || !saved.pins.length;
   $("auto").disabled = manualNumber === null;
   for (const pin of saved.pins) {
     const label = `Pin ${pin.number}`;
@@ -836,9 +836,13 @@ $("auto").onclick = () => {
 };
 $("fit").onclick = () => {
   $("savedDialog").close();
-  setShowAllPins(true);
-  fitPins();
-  $("map").scrollIntoView();
+  setShowAllPins(!showAllPins);
+  if (showAllPins) {
+    fitPins();
+    $("map").scrollIntoView();
+  } else {
+    showDestinationOnMap();
+  }
 };
 document.querySelectorAll("[data-close]").forEach(button => {
   button.onclick = () => $(button.dataset.close).close();
@@ -863,8 +867,7 @@ function setShowAllPins(enabled) {
     message("Could not keep the map display preference on this device.");
   }
   showAllPins = enabled;
-  $("showAllPins").setAttribute("aria-checked", String(enabled));
-  render();
+  renderPinVisibility();
 }
 
 function readShowAllPins() {
@@ -873,7 +876,12 @@ function readShowAllPins() {
   } catch {
     showAllPins = false;
   }
+  renderPinVisibility();
+}
+
+function renderPinVisibility() {
   $("showAllPins").setAttribute("aria-checked", String(showAllPins));
+  $("fit").textContent = showAllPins ? "Hide All Other Pins" : "Show All on Map";
   render();
 }
 

@@ -102,6 +102,7 @@ test("all three anchor URLs use the current automatic nearest pin", () => {
   assert.equal(app.get("navigate").href, undefined);
   assert.equal(app.get("copyDestination").hidden, true);
   app.moveTo(pins[0]);
+  assert.equal(app.get("navigate").href, `https://www.waze.com/ul?ll=${encodeURIComponent(near)}&navigate=yes`);
   assertProviderLinks(app, near);
   app.moveTo(pins[1]);
   assertProviderLinks(app, far);
