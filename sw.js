@@ -1,6 +1,6 @@
 const SCOPE = self.registration.scope;
 const CACHE_PREFIX = `zahid-tech-shell-${SCOPE}-`;
-const VERSION = "v12";
+const VERSION = "v13";
 const CACHE = `${CACHE_PREFIX}${VERSION}`;
 const SHELL = [
   "./index.html", "./styles.css", "./app.js", "./manifest.webmanifest",

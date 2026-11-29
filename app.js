@@ -1,5 +1,10 @@
 const DB_KEY = "zahid-tech-pins-v1";
 const SHOW_ALL_KEY = "zahid-tech-show-all-pins";
+const POSTCODE_CONSENT_KEY = "zahid-tech-postcode-lookup";
+const POSTCODE_INTERVAL = 2000;
+const POSTCODE_SESSION_SIZE = 10;
+const POSTCODE_MAX_ATTEMPTS = 3;
+const POSTCODE_RADIUS = 100;
 const BACKUP_VERSION = 1;
 const APP_SHARE_DATA = {
   title: "ZaHiD Tech — Pin & Find",
@@ -28,6 +33,13 @@ let manualNumber = null;
 let announcedNearest;
 let provider = "waze";
 const markers = new Map();
+const pinRows = new Map();
+const newPostcodePins = new Set();
+let postcodeEnabled = false;
+let postcodeBudget = POSTCODE_SESSION_SIZE;
+let postcodeTimer, postcodeTask;
+let postcodeLocking = false;
+let nextPostcodeRequest = 0;
 
 function message(text) {
   $("message").textContent = text;
@@ -38,6 +50,13 @@ function isValidPin({ lat, lng, number }) {
     Number.isFinite(lng) && Math.abs(lng) <= 180 && Number.isSafeInteger(number) && number > 0;
 }
 
+function copyPostcodeFields(source, pin) {
+  for (const field of ["postcode", "area"]) {
+    if (typeof source?.[field] === "string") pin[field] = source[field];
+  }
+  return pin;
+}
+
 function readSaved() {
   const value = JSON.parse(localStorage.getItem(DB_KEY) ?? "null");
   if (value === null) return { pins: [], nextNumber: 1 };
@@ -46,11 +65,11 @@ function readSaved() {
   const pins = value.pins
     .map(record => {
       const pin = { lat: record?.lat, lng: record?.lng, number: record?.number };
-      if (typeof record?.name === "string" && record.name.trim()) pin.name = record.name.trim();
-      for (const field of ["postcode", "area"]) {
-        if (typeof record?.[field] === "string") pin[field] = record[field];
+      if (typeof record?.name === "string" && record.name.trim()) pin.name = record.name;
+      if (typeof record?.postcodeLookup?.id === "string") {
+        pin.postcodeLookup = record.postcodeLookup;
       }
-      return pin;
+      return copyPostcodeFields(record, pin);
     })
     .filter(isValidPin);
   if (value.numberingReset === true) {
@@ -67,6 +86,7 @@ function refreshSaved() {
     if (!saved.pins.some(pin => pin.number === manualNumber)) manualNumber = null;
     render();
     if ($("savedDialog").open) renderList();
+    schedulePostcodes();
   } catch {
     message("Saved pins could not be read from this device.");
   }
@@ -75,9 +95,13 @@ function refreshSaved() {
 function writeSaved(next, resetSelection = false) {
   localStorage.setItem(DB_KEY, JSON.stringify(next));
   saved = next;
+  for (const number of newPostcodePins) {
+    if (resetSelection || !saved.pins.some(pin => pin.number === number)) newPostcodePins.delete(number);
+  }
   if (resetSelection || !saved.pins.some(pin => pin.number === manualNumber)) manualNumber = null;
   render();
   if ($("savedDialog").open) renderList();
+  schedulePostcodes();
 }
 
 function distance(a, b) {
@@ -142,7 +166,15 @@ function render() {
   $("liveBadge").textContent = here ? "LIVE" : paused ? "PAUSED" : "WAITING";
   $("liveBadge").classList.toggle("is-paused", !here);
   $("pinName").classList.toggle("is-empty", !destination);
-  $("pinName").textContent = destination ? `Pin ${number}` : saved.pins.length ? "Pins saved" : "No pins yet";
+  $("pinName").classList.toggle("has-postcode", Boolean(destination?.postcode?.trim()));
+  if (destination) {
+    renderPinDetails(destination, {
+      label: $("pinName"), area: $("pinArea"), custom: $("pinCustom"), state: $("pinLookupState")
+    });
+  } else {
+    $("pinName").textContent = saved.pins.length ? "Pins saved" : "No pins yet";
+    for (const id of ["pinArea", "pinCustom", "pinLookupState"]) $(id).hidden = true;
+  }
   const meters = destination && here ? distance(here, destination) : null;
   $("distance").textContent = meters !== null ? `${(meters / 1609.344).toFixed(1)} miles away`
     : !saved.pins.length ? "Save your location" : paused ? "Location paused" : "Locating…";
@@ -462,6 +494,10 @@ $("saveBtn").addEventListener("click", async () => {
 
       const pin = { ...fromPosition(position), number };
       writeSaved({ ...latest, pins: [...latest.pins, pin], nextNumber: number + 1 });
+      if (postcodeEnabled && mayHaveUkPostcode(pin)) {
+        newPostcodePins.add(number);
+        schedulePostcodes();
+      }
       if (map && here) fitDestination();
       else if (map) map.setView(coordinates(pin), 16);
       message(`Saved as Pin ${pin.number}.`);
@@ -510,6 +546,7 @@ function editPinName(pin) {
 
 function renderList() {
   $("pinList").replaceChildren();
+  pinRows.clear();
   $("empty").hidden = saved.pins.length > 0;
   $("auto").disabled = manualNumber === null;
   for (const pin of saved.pins) {
@@ -521,16 +558,17 @@ function renderList() {
     choose.setAttribute("aria-pressed", String(pin.number === activeNumber));
     const details = document.createElement("small");
     details.textContent = coordinates(pin).map(value => value.toFixed(6)).join(", ");
-    const name = document.createElement("span");
-    name.className = "pin-label";
-    name.textContent = pin.name ?? label;
-    choose.append(name);
-    if (pin.name) {
-      const number = document.createElement("small");
-      number.textContent = label;
-      choose.append(number);
-    }
-    choose.append(details);
+    const fields = {
+      label: document.createElement("span"), area: document.createElement("small"),
+      custom: document.createElement("small"), state: document.createElement("small")
+    };
+    fields.label.className = "pin-label";
+    fields.area.className = "pin-area";
+    fields.custom.className = "pin-custom";
+    fields.state.className = "pin-lookup-state";
+    renderPinDetails(pin, fields);
+    pinRows.set(pin.number, fields);
+    choose.append(fields.label, fields.area, fields.custom, fields.state, details);
     choose.onclick = () => {
       $("savedDialog").close();
       selectPin(pin.number);
@@ -593,7 +631,7 @@ function parseBackup(text) {
 
     const { lat, lng, number, name } = pin;
     numbers.add(number);
-    return name === undefined ? { lat, lng, number } : { lat, lng, number, name };
+    return copyPostcodeFields(pin, name === undefined ? { lat, lng, number } : { lat, lng, number, name });
   });
   return numberingReset ? { pins: restored, nextNumber, numberingReset } : { pins: restored, nextNumber };
 }
@@ -604,10 +642,9 @@ function locationFile(content, kind, extension, type) {
 }
 
 function backupFile({ pins, ...numbering }) {
-  // Keep the existing JSON backup schema. The map export formats carry postcode and area.
   const backup = {
     format: "zahid-tech-saved-locations", version: BACKUP_VERSION,
-    pins: pins.map(({ postcode, area, ...pin }) => pin), ...numbering
+    pins: pins.map(({ postcodeLookup, ...pin }) => pin), ...numbering
   };
   return locationFile(JSON.stringify(backup, null, 2), "backup", "json", "application/json");
 }
@@ -885,10 +922,239 @@ function renderPinVisibility() {
   render();
 }
 
+function mayHaveUkPostcode({ lat, lng }) {
+  // A coarse prefilter avoids sending coordinates well outside UK coverage.
+  return lat >= 49.8 && lat <= 61 && lng >= -8.7 && lng <= 2.1;
+}
+
+function needsPostcode(pin) {
+  return mayHaveUkPostcode(pin) && !(pin.postcode?.trim() && pin.area?.trim()) &&
+    !pin.postcodeLookup?.done && (pin.postcodeLookup?.attempts || 0) < POSTCODE_MAX_ATTEMPTS;
+}
+
+function renderPinDetails(pin, fields) {
+  const postcode = pin.postcode?.trim();
+  const pending = postcodeTask?.pin?.number === pin.number && postcodeTask.pin.postcodeLookup.id === pin.postcodeLookup?.id;
+  fields.label.textContent = postcode ? `Pin ${pin.number} (${postcode})` : `Pin ${pin.number}`;
+  fields.area.hidden = pending && !pin.area?.trim();
+  fields.area.textContent = pin.area?.trim() || "Area unavailable";
+  fields.custom.hidden = !pin.name;
+  fields.custom.textContent = pin.name || "";
+  fields.state.textContent = pending ? "Looking up postcode and area…" : postcode ? "Approximate postcode" : "Postcode unavailable";
+  fields.state.hidden = false;
+}
+
+function postcodeConsent() {
+  try {
+    return localStorage.getItem(POSTCODE_CONSENT_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function renderPostcodes() {
+  const remaining = saved.pins.some(needsPostcode);
+  $("togglePostcodes").textContent = postcodeEnabled ? "Turn off postcode lookup" : "Enable postcode lookup";
+  $("continuePostcodes").hidden = !postcodeEnabled || !remaining || postcodeBudget > 0;
+  $("postcodeStatus").textContent = !postcodeEnabled ? "Automatic lookup is off."
+    : navigator.onLine === false ? "Offline. Pending lookups resume when you reconnect."
+    : remaining && !postcodeBudget ? "This lookup session has reached its limit."
+    : remaining ? "Automatic lookup is on. Saved pins are checked gradually." : "Automatic lookup is on.";
+  $("postcodeProgress").textContent = postcodeTask?.pin ? `Looking up postcode and area for Pin ${postcodeTask.pin.number}…` : "";
+  render();
+  if ($("savedDialog").open) {
+    for (const pin of saved.pins) {
+      const fields = pinRows.get(pin.number);
+      if (fields) renderPinDetails(pin, fields);
+    }
+  }
+}
+
+function setPostcodeConsentFromStorage() {
+  postcodeEnabled = postcodeConsent();
+  if (!postcodeEnabled && postcodeTask) {
+    postcodeTask.cancelled = true;
+    postcodeTask.controller.abort();
+  }
+  if (postcodeEnabled || postcodeTask || $("postcodeDialog").open) renderPostcodes();
+  schedulePostcodes();
+}
+
+function editLookupRecord(number, matches, edit) {
+  // Read again at the write boundary and change only the lookup fields on the current record.
+  const latest = JSON.parse(localStorage.getItem(DB_KEY) ?? "null");
+  const pin = latest?.pins.find(record => record?.number === number && isValidPin(record));
+  if (!pin || !matches(pin)) return null;
+  edit(pin);
+  localStorage.setItem(DB_KEY, JSON.stringify(latest));
+  saved = readSaved();
+  return pin;
+}
+
+function schedulePostcodes() {
+  clearTimeout(postcodeTimer);
+  if (!postcodeEnabled || postcodeTask || postcodeLocking || navigator.onLine === false || !isForeground()) return;
+  const candidates = saved.pins.filter(pin => needsPostcode(pin) && (postcodeBudget || newPostcodePins.has(pin.number)));
+  if (!candidates.length) return;
+  const due = candidates.reduce((time, pin) => Math.min(time, pin.postcodeLookup?.retryAt || 0), Infinity);
+  postcodeTimer = setTimeout(runPostcodeLookup, Math.min(2147483647, Math.max(0, due - Date.now(), nextPostcodeRequest - Date.now())));
+}
+
+async function fetchPostcode(pin, signal) {
+  const query = new URLSearchParams({
+    lat: String(pin.lat), lon: String(pin.lng), limit: "1", radius: String(POSTCODE_RADIUS),
+    filter: "postcode,bua,admin_district,country,distance"
+  });
+  const response = await fetch(`https://api.postcodes.io/postcodes?${query}`, {
+    signal, credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store"
+  });
+  if (!response.ok) {
+    const error = new Error("Postcode provider unavailable.");
+    if (response.status === 429) {
+      const retry = response.headers.get("Retry-After");
+      const delay = retry && /^\d+$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - Date.now();
+      error.retryAfter = Math.max(120000, Number.isFinite(delay) ? delay : 0);
+    }
+    throw error;
+  }
+  const { status, result } = await response.json();
+  if (status !== 200 || (result !== null && !Array.isArray(result))) throw new Error("Invalid postcode response.");
+  const nearest = result?.[0];
+  if (!nearest || !["England", "Wales", "Scotland", "Northern Ireland"].includes(nearest.country) ||
+      !Number.isFinite(nearest.distance) || nearest.distance < 0 || nearest.distance > POSTCODE_RADIUS) return {};
+  const postcode = typeof nearest.postcode === "string" ? nearest.postcode.trim().toUpperCase() : "";
+  if (!/^(?:[A-Z]{1,2}[0-9][A-Z0-9]?|GIR) [0-9][A-Z]{2}$/.test(postcode)) return {};
+  const area = [nearest.bua, nearest.admin_district].find(value => typeof value === "string" && value.trim());
+  return area ? { postcode, area: area.trim() } : { postcode };
+}
+
+async function runPostcodeLookup() {
+  if (!navigator.locks?.request) {
+    await lookupNextPostcode();
+    return;
+  }
+  if (postcodeLocking) return;
+  postcodeLocking = true;
+  try {
+    await navigator.locks.request("zahid-tech-postcodes", { ifAvailable: true }, async lock => {
+      if (!lock) {
+        nextPostcodeRequest = Math.max(nextPostcodeRequest, Date.now() + POSTCODE_INTERVAL);
+      } else {
+        const previous = nextPostcodeRequest;
+        await lookupNextPostcode();
+        if (nextPostcodeRequest !== previous) {
+          const delay = Math.min(POSTCODE_INTERVAL, nextPostcodeRequest - Date.now());
+          if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+        }
+      }
+    });
+  } catch {
+    await lookupNextPostcode();
+  } finally {
+    postcodeLocking = false;
+    schedulePostcodes();
+  }
+}
+
+async function lookupNextPostcode() {
+  if (postcodeTask || !postcodeConsent() || navigator.onLine === false || !isForeground()) return;
+  const now = Date.now();
+  if (now < nextPostcodeRequest) {
+    schedulePostcodes();
+    return;
+  }
+  const candidates = saved.pins.filter(pin => needsPostcode(pin) && (pin.postcodeLookup?.retryAt || 0) <= now);
+  const candidate = candidates.find(pin => newPostcodePins.has(pin.number)) || (postcodeBudget ? candidates[0] : null);
+  if (!candidate) {
+    schedulePostcodes();
+    return;
+  }
+  const task = { controller: new AbortController() };
+  postcodeTask = task;
+  let timeout;
+  try {
+    const id = crypto.randomUUID();
+    const pin = editLookupRecord(candidate.number, current =>
+      current.lat === candidate.lat && current.lng === candidate.lng &&
+      current.postcodeLookup?.id === candidate.postcodeLookup?.id &&
+      (typeof current.postcode === "string" ? current.postcode : undefined) === candidate.postcode &&
+      (typeof current.area === "string" ? current.area : undefined) === candidate.area,
+      current => { current.postcodeLookup = { id, attempts: candidate.postcodeLookup?.attempts || 0 }; });
+    if (!pin) {
+      saved = readSaved();
+      return;
+    }
+    task.pin = pin;
+    if (!newPostcodePins.has(pin.number)) postcodeBudget--;
+    nextPostcodeRequest = Date.now() + POSTCODE_INTERVAL;
+    renderPostcodes();
+    timeout = setTimeout(() => task.controller.abort(), 8000);
+    let metadata, retryAt;
+    try {
+      metadata = await fetchPostcode(pin, task.controller.signal);
+    } catch (error) {
+      if (error?.retryAfter) nextPostcodeRequest = Math.max(nextPostcodeRequest, Date.now() + error.retryAfter);
+      retryAt = Math.max(nextPostcodeRequest, Date.now() + 15000 * 4 ** pin.postcodeLookup.attempts);
+    }
+    if (task.cancelled || !postcodeConsent()) return;
+    const attempts = pin.postcodeLookup.attempts + 1;
+    const done = Boolean(metadata) || attempts >= POSTCODE_MAX_ATTEMPTS;
+    const updated = editLookupRecord(pin.number, current =>
+      current.postcodeLookup?.id === id && current.lat === pin.lat && current.lng === pin.lng,
+      current => {
+        if (metadata?.postcode && !(typeof current.postcode === "string" && current.postcode.trim())) current.postcode = metadata.postcode;
+        if (metadata?.area && current.postcode?.trim().toUpperCase() === metadata.postcode &&
+            !(typeof current.area === "string" && current.area.trim())) current.area = metadata.area;
+        current.postcodeLookup = done ? { id, done: true } : { id, attempts, retryAt };
+      });
+    if (done && updated) newPostcodePins.delete(pin.number);
+  } catch {
+    // Stop automatic work if local storage cannot safely persist its identity or results.
+    postcodeBudget = 0;
+    newPostcodePins.clear();
+  } finally {
+    clearTimeout(timeout);
+    postcodeTask = undefined;
+    renderPostcodes();
+    schedulePostcodes();
+  }
+}
+
+function openPostcodeSettings() {
+  renderPostcodes();
+  $("postcodeDialog").showModal();
+}
+
+$("postcodeSettings").onclick = openPostcodeSettings;
+$("savedPostcodeSettings").onclick = openPostcodeSettings;
+$("togglePostcodes").onclick = () => {
+  try {
+    localStorage.setItem(POSTCODE_CONSENT_KEY, String(!postcodeEnabled));
+    postcodeBudget = POSTCODE_SESSION_SIZE;
+    setPostcodeConsentFromStorage();
+    renderPostcodes();
+  } catch {
+    $("postcodeStatus").textContent = "Could not save your lookup preference.";
+  }
+};
+$("continuePostcodes").onclick = () => {
+  postcodeBudget = POSTCODE_SESSION_SIZE;
+  renderPostcodes();
+  schedulePostcodes();
+};
+window.addEventListener("storage", event => {
+  if (event.key === POSTCODE_CONSENT_KEY || event.key === null) setPostcodeConsentFromStorage();
+});
+window.addEventListener("online", () => { renderPostcodes(); schedulePostcodes(); });
+window.addEventListener("offline", () => { renderPostcodes(); schedulePostcodes(); });
+document.addEventListener("visibilitychange", schedulePostcodes);
+window.addEventListener("pageshow", schedulePostcodes);
+
 $("showAllPins").onclick = () => setShowAllPins(!showAllPins);
 initMap();
 readShowAllPins();
 refreshSaved();
+setPostcodeConsentFromStorage();
 setLive(true);
 
 if ("serviceWorker" in navigator && window.isSecureContext) {

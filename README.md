@@ -33,6 +33,38 @@ hidden pins, to KML (Google Earth and Google My Maps), GPX, CSV, or the original
 ZaHiD Tech JSON backup format. Files are generated on-device. If the browser
 cannot share a file directly, it downloads the file instead.
 
+## Postcode and area lookup
+
+Open **Postcode lookup** from Settings or the saved-pins list to enable or
+disable lookups. The app waits for your consent before sending saved GPS
+coordinates to Postcodes.io over HTTPS. The provider can receive your IP
+address. The request excludes pin names, numbers, credentials and the page
+referrer. Saving GPS points and viewing saved destinations work offline.
+Turning lookup off keeps any results already stored locally.
+
+The app requests the nearest UK postcode within 100 metres and shows its
+built-up area or administrative district when available. A match is an
+approximation based on the postcode centroid. It does not verify a postal
+address or country boundary. Rural locations, points outside UK coverage and
+points near a boundary may have missing or approximate results. Available
+metadata is included in all four exports and in v1 backups. Older v1 backups
+remain restorable.
+
+The app runs one request at a time with at least two seconds between starts.
+Existing locations are processed in sessions of up to ten requests. Use
+**Continue looking up saved pins** to start another session. Newly saved pins
+are prioritised. Temporary failures use backoff and stop after three attempts
+per pin. Lookups pause while offline or when the app is in the background.
+
+Postcodes.io is operated by Ideal Postcodes and needs no account or API key.
+Northern Ireland data is free for non-commercial use under the provider's
+stated licence. Commercial use requires a licence from NI Land & Property
+Services. Contains Ordnance Survey, Royal Mail, National Statistics and NRS
+data under the source licences listed by Postcodes.io.
+[Endpoint documentation](https://postcodes.io/docs/postcode/reverse-geocode/) ·
+[Provider privacy policy](https://terms.ideal-postcodes.co.uk/website/privacy) ·
+[Data licences](https://postcodes.io/docs/licences/).
+
 ## Run locally
 
 Serve the project with `python3 -m http.server 8000` and open

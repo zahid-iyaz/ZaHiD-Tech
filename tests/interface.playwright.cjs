@@ -239,7 +239,7 @@ test("Export files include hidden pins and preserve saved data", async t => {
   ].join("\r\n"));
   const backup = {
     format: "zahid-tech-saved-locations", version: 1,
-    pins: locations.pins.map(({ postcode, area, ...pin }) => pin), nextNumber: 22
+    pins: locations.pins, nextNumber: 22
   };
   assert.deepEqual(JSON.parse(json.text), backup);
 
@@ -287,10 +287,7 @@ test("An empty or unreadable store is reported without sharing a file", async t 
   assert.equal(await storedData(page), "{invalid");
 });
 
-test("GPS, visibility, manual selection and map fitting stay in sync", async t => {
-  const browser = await launchBrowser();
-  t.after(() => browser.close());
-  const page = await appPage(t, browser, devices["Pixel 7"], rawLocations);
+async function mockGps(page) {
   await page.addInitScript(() => {
     let watcher;
     let fail;
@@ -306,6 +303,13 @@ test("GPS, visibility, manual selection and map fitting stay in sync", async t =
     window.sendFix = point => { latest = point; watcher(fix(point)); };
     window.sendGpsError = () => fail({ code: 2 });
   });
+}
+
+test("GPS, visibility, manual selection and map fitting stay in sync", async t => {
+  const browser = await launchBrowser();
+  t.after(() => browser.close());
+  const page = await appPage(t, browser, devices["Pixel 7"], rawLocations);
+  await mockGps(page);
   await page.goto("http://localhost/");
   const blue = page.locator(".pin-icon");
   const pink = page.locator(".destination-dot");
@@ -330,7 +334,7 @@ test("GPS, visibility, manual selection and map fitting stay in sync", async t =
   await expect(pink).toHaveText("7");
   await expect(pink).toHaveCSS("background-color", "rgb(255, 20, 147)");
   await expect(label).toHaveText("NEAREST PIN");
-  await expect(panel).toHaveText("Pin 7");
+  await expect(panel).toHaveText("Pin 7 (SW1A 1AA)");
   await expect(blue).toHaveCount(0);
   const firstPoint = encodeURIComponent(`${first.lat},${first.lng}`);
   const waze = `https://www.waze.com/ul?ll=${firstPoint}&navigate=yes`;
@@ -351,7 +355,7 @@ test("GPS, visibility, manual selection and map fitting stay in sync", async t =
   const center = () => page.evaluate(() => ({ center: map.getCenter(), zoom: map.getZoom() }));
   const panned = await center();
   await sendFix(second);
-  await expect(panel).toHaveText("Pin 9");
+  await expect(panel).toHaveText("Pin 9 (+123)");
   await expect(pink).toHaveText("9");
   assert.deepEqual(await center(), panned);
   await fit.tap();
@@ -423,7 +427,7 @@ test("GPS, visibility, manual selection and map fitting stay in sync", async t =
   await page.locator(".pin-choice").first().tap();
   await expect(label).toHaveText("SELECTED PIN");
   await expect(pink).toHaveText("7");
-  await expect(panel).toHaveText("Pin 7");
+  await expect(panel).toHaveText("Pin 7 (SW1A 1AA)");
   await expect(navigate).toHaveAttribute("href", waze);
   for (const [index, url] of [[1, navigateTo(first)], [2, apple], [0, waze], [1, navigateTo(first)]]) {
     await providers.nth(index).tap();
@@ -480,12 +484,207 @@ test("GPS, visibility, manual selection and map fitting stay in sync", async t =
   assert.deepEqual(JSON.parse(await storedData(page)), { pins: locations.pins, nextNumber: 23 });
 });
 
-test("The v12 worker updates while two v11 clients remain open and works offline", async t => {
+const ukPin = { number: 1, lat: 51.510123456789, lng: -0.5950123456789, name: "Original name" };
+function postcodeResponse(postcode = "SL1 3QX", bua = "Slough") {
+  return { status: 200, result: [{ postcode, bua, admin_district: "Slough", country: "England", distance: 23 }] };
+}
+async function openPostcodeSettings(page) {
+  await page.getByRole("button", { name: "Settings", exact: true }).tap();
+  await page.getByRole("button", { name: "Postcode lookup", exact: true }).tap();
+}
+async function closePostcodeSettings(page) {
+  await page.getByRole("button", { name: "Close postcode lookup settings" }).tap();
+  await page.getByRole("button", { name: "Close settings", exact: true }).tap();
+}
+async function trackedPostcodes(page) {
+  const calls = [];
+  await page.route("https://api.postcodes.io/**", route => { calls.push(route); });
+  return calls;
+}
+const readPins = async page => JSON.parse(await storedData(page)).pins;
+const fixAt = (page, point) => page.evaluate(pin => window.sendFix(pin), point);
+
+test("Consent enables paced lookups and new saves and edits complete during a request", async t => {
   const browser = await launchBrowser();
   t.after(() => browser.close());
-  let release = 11;
+  const page = await appPage(t, browser, { ...devices["iPhone 13"], viewport: { width: 320, height: 568 } },
+    JSON.stringify({ pins: [ukPin], nextNumber: 2 }));
+  await mockGps(page);
+  const calls = await trackedPostcodes(page);
+  await page.goto("http://localhost/");
+  await fixAt(page, ukPin);
+  await openPostcodeSettings(page);
+  await expect(page.getByRole("dialog", { name: "Postcode lookup" })).toContainText("GPS coordinates of saved pins to Postcodes.io");
+  assert.equal(calls.length, 0);
+  await page.getByRole("button", { name: "Enable postcode lookup" }).tap();
+  await expect.poll(() => calls.length).toBe(1);
+  const firstQuery = new URL(calls[0].request().url()).searchParams;
+  assert.equal(firstQuery.get("lat"), String(ukPin.lat));
+  assert.equal(firstQuery.get("lon"), String(ukPin.lng));
+  assert.equal(firstQuery.get("radius"), "100");
+  assert.equal(firstQuery.get("limit"), "1");
+  assert.deepEqual([...firstQuery.keys()], ["lat", "lon", "limit", "radius", "filter"]);
+  await closePostcodeSettings(page);
+  await expect(page.locator("#pinLookupState")).toHaveText("Looking up postcode and area…");
+
+  const second = { lat: 51.500987654321, lng: -0.59987654321 };
+  await fixAt(page, second);
+  await page.getByRole("button", { name: "+ SAVE LOCATION" }).tap();
+  await expect(page.locator("#message")).toHaveText("Saved as Pin 2.");
+  assert.equal(calls.length, 1);
+  assert.deepEqual((await readPins(page))[1], { ...second, number: 2 });
+  await openSaved(page);
+  await page.getByRole("button", { name: "Edit Name for Pin 1" }).tap();
+  const longName = "My custom place " + "withoutspaces".repeat(9);
+  await page.getByRole("textbox", { name: "Custom name" }).fill(longName);
+  await page.getByRole("button", { name: "Save name" }).tap();
+  const area = "Royal Borough of Windsor and Maidenhead " + "LongNeighbourhood".repeat(5);
+  await calls[0].fulfill({ json: postcodeResponse("SL1 3QX", area) });
+  await expect(page.locator(".pin-choice").first().locator(".pin-label")).toHaveText("Pin 1 (SL1 3QX)");
+  await expect(page.locator(".pin-choice").first().locator(".pin-area")).toHaveText(area);
+  await expect(page.locator(".pin-choice").first().locator(".pin-custom")).toHaveText(longName);
+  await expect.poll(() => calls.length).toBe(2);
+  await calls[1].fulfill({ json: postcodeResponse("SL1 1XY", null) });
+  await expect(page.locator(".pin-choice").nth(1).locator(".pin-area")).toHaveText("Slough");
+
+  const dialog = page.locator("#savedDialog");
+  assert.equal(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+  await page.locator(".pin-choice").first().tap();
+  await expect(page.locator("#pinName")).toHaveText("Pin 1 (SL1 3QX)");
+  await expect(page.locator("#pinArea")).toHaveText(area);
+  await expect(page.locator("#pinCustom")).toHaveText(longName);
+  await expect(page.locator("#pinLookupState")).toHaveText("Approximate postcode");
+  assert.equal(await page.locator(".nearest-card").evaluate(el => el.scrollWidth <= el.clientWidth), true);
+  assert.deepEqual((await readPins(page)).map(({ postcodeLookup, ...pin }) => pin), [
+    { ...ukPin, name: longName, postcode: "SL1 3QX", area },
+    { ...second, number: 2, postcode: "SL1 1XY", area: "Slough" }
+  ]);
+  await page.reload();
+  await openSaved(page);
+  await expect(page.locator(".pin-choice").first().locator(".pin-area")).toHaveText(area);
+  assert.equal(calls.length, 2);
+});
+
+test("Offline lookup resumes with bounded backoff and skips unsupported locations", async t => {
+  const browser = await launchBrowser();
+  t.after(() => browser.close());
+  const foreign = { number: 2, lat: -33.8651, lng: 151.21, name: "Sydney" };
+  const page = await appPage(t, browser, devices["Pixel 7"], JSON.stringify({ pins: [ukPin, foreign], nextNumber: 3 }));
+  await page.addInitScript(() => {
+    let online = false;
+    Object.defineProperty(navigator, "onLine", { get: () => online });
+    window.reconnect = () => { online = true; window.dispatchEvent(new Event("online")); };
+  });
+  await page.clock.install();
+  const calls = await trackedPostcodes(page);
+  await page.goto("http://localhost/");
+  await openPostcodeSettings(page);
+  await page.getByRole("button", { name: "Enable postcode lookup" }).tap();
+  await expect(page.locator("#postcodeStatus")).toContainText("Offline");
+  await closePostcodeSettings(page);
+  assert.equal(calls.length, 0);
+  await openSaved(page);
+  await expect(page.locator(".pin-choice").first()).toContainText("Postcode unavailable");
+  await expect(page.locator(".pin-choice").nth(1)).toContainText("Sydney");
+  await page.evaluate(() => window.reconnect());
+  await expect.poll(() => calls.length).toBe(1);
+  await calls[0].fulfill({ status: 503, body: "Unavailable" });
+  await expect(page.locator(".pin-choice").first()).toContainText("Postcode unavailable");
+  await page.clock.fastForward(10000);
+  assert.equal(calls.length, 1);
+  await page.clock.fastForward(6000);
+  await expect.poll(() => calls.length).toBe(2);
+  await calls[1].fulfill({ json: { status: 200, result: null } });
+  await expect.poll(async () => (await readPins(page))[0].postcodeLookup?.done).toBe(true);
+  await page.clock.fastForward(180000);
+  assert.equal(calls.length, 2);
+  assert.deepEqual((await readPins(page))[1], foreign);
+  await page.reload();
+  await page.evaluate(() => window.reconnect());
+  await page.clock.fastForward(5000);
+  assert.equal(calls.length, 2);
+});
+
+test("A delayed result cannot update a deleted pin or a pin that reuses its number and coordinates", async t => {
+  const browser = await launchBrowser();
+  t.after(() => browser.close());
+  const page = await appPage(t, browser, devices["Pixel 7"], JSON.stringify({ pins: [ukPin], nextNumber: 2 }));
+  await mockGps(page);
+  const calls = await trackedPostcodes(page);
+  await page.goto("http://localhost/");
+  await openPostcodeSettings(page);
+  await page.getByRole("button", { name: "Enable postcode lookup" }).tap();
+  await expect.poll(() => calls.length).toBe(1);
+  await closePostcodeSettings(page);
+  await openSaved(page);
+  page.once("dialog", confirmation => confirmation.accept());
+  await page.getByRole("button", { name: "Delete Pin 1" }).tap();
+  await expect.poll(() => readPins(page)).toEqual([]);
+  page.once("dialog", confirmation => confirmation.accept());
+  await page.getByRole("button", { name: "Reset Pin Numbering" }).tap();
+  await expect(page.locator("#resetNumberingStatus")).toContainText("Pin numbering reset");
+  await page.getByRole("button", { name: "Close saved pins" }).first().tap();
+  await fixAt(page, ukPin);
+  await page.getByRole("button", { name: "+ SAVE LOCATION" }).tap();
+  await expect(page.locator("#message")).toHaveText("Saved as Pin 1.");
+  await calls[0].fulfill({ json: postcodeResponse("SL1 9ZZ", "Stale response") });
+  await expect.poll(() => calls.length).toBe(2);
+  const [reused] = await readPins(page);
+  assert.equal(reused.postcode, undefined);
+  assert.equal(reused.area, undefined);
+  await calls[1].fulfill({ json: postcodeResponse() });
+  await expect(page.locator("#pinName")).toHaveText("Pin 1 (SL1 3QX)");
+  const [{ postcodeLookup, ...updated }] = await readPins(page);
+  assert.deepEqual(updated, { number: 1, lat: ukPin.lat, lng: ukPin.lng, postcode: "SL1 3QX", area: "Slough" });
+});
+
+test("Large collections pause after ten spaced requests and respect a provider throttle response", async t => {
+  const browser = await launchBrowser();
+  t.after(() => browser.close());
+  const pins = Array.from({ length: 11 }, (_, index) => ({
+    ...ukPin, number: index + 1, lat: ukPin.lat + index / 1000
+  }));
+  const page = await appPage(t, browser, devices["Pixel 7"], JSON.stringify({ pins, nextNumber: 12 }));
+  await page.clock.install();
+  const calls = await trackedPostcodes(page);
+  await page.goto("http://localhost/");
+  await openPostcodeSettings(page);
+  await page.getByRole("button", { name: "Enable postcode lookup" }).tap();
+  for (let index = 0; index < 10; index++) {
+    await expect.poll(() => calls.length).toBe(index + 1);
+    await calls[index].fulfill({ json: postcodeResponse() });
+    await expect.poll(async () => (await readPins(page))[index].postcode).toBe("SL1 3QX");
+    await page.clock.fastForward(900);
+    assert.equal(calls.length, index + 1);
+    await page.clock.fastForward(1200);
+  }
+  await expect(page.locator("#postcodeStatus")).toContainText("reached its limit");
+  await page.clock.fastForward(30000);
+  assert.equal(calls.length, 10);
+  await page.getByRole("button", { name: "Continue looking up saved pins" }).tap();
+  await expect.poll(() => calls.length).toBe(11);
+  await calls[10].fulfill({
+    status: 429,
+    headers: { "Retry-After": "150", "Access-Control-Allow-Origin": "*", "Access-Control-Expose-Headers": "Retry-After" }
+  });
+  await expect.poll(async () => (await readPins(page))[10].postcodeLookup?.attempts).toBe(1);
+  await page.clock.fastForward(120000);
+  assert.equal(calls.length, 11);
+  await page.clock.fastForward(31000);
+  await expect.poll(() => calls.length).toBe(12);
+  await page.getByRole("button", { name: "Turn off postcode lookup" }).tap();
+  await expect(page.locator("#postcodeProgress")).toHaveText("");
+  await page.clock.fastForward(300000);
+  assert.equal(calls.length, 12);
+  assert.equal((await readPins(page))[10].postcode, undefined);
+});
+
+test("The v13 worker updates while two v12 clients remain open and works offline", async t => {
+  const browser = await launchBrowser();
+  t.after(() => browser.close());
+  let release = 12;
   const legacyWorker = `
-    const name = \`zahid-tech-shell-\${self.registration.scope}-v11\`;
+    const name = \`zahid-tech-shell-\${self.registration.scope}-v12\`;
     const index = new URL("./index.html", self.registration.scope);
     self.addEventListener("install", event => event.waitUntil(caches.open(name).then(cache => cache.add(index))));
     self.addEventListener("activate", event => event.waitUntil(self.clients.claim()));
@@ -512,8 +711,8 @@ test("The v12 worker updates while two v11 clients remain open and works offline
     }
     const [path, type] = asset;
     let body;
-    if (release === 11 && path === "sw.js") body = legacyWorker;
-    else if (release === 11 && path === "index.html") body = "<!doctype html><title>ZaHiD Tech v11 fixture</title>";
+    if (release === 12 && path === "sw.js") body = legacyWorker;
+    else if (release === 12 && path === "index.html") body = "<!doctype html><title>ZaHiD Tech v12 fixture</title>";
     else body = await readFile(join(__dirname, "..", path));
     response.writeHead(200, { "content-type": type, "cache-control": "max-age=600" }).end(body);
   });
@@ -534,25 +733,25 @@ test("The v12 worker updates while two v11 clients remain open and works offline
   await expect.poll(() => first.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
   const second = await context.newPage();
   await second.goto(origin);
-  await expect(second).toHaveTitle("ZaHiD Tech v11 fixture");
-  assert.deepEqual(await first.evaluate(() => caches.keys()), [`zahid-tech-shell-${origin}-v11`]);
+  await expect(second).toHaveTitle("ZaHiD Tech v12 fixture");
+  assert.deepEqual(await first.evaluate(() => caches.keys()), [`zahid-tech-shell-${origin}-v12`]);
   await second.evaluate(() => {
     window.updated = false;
     navigator.serviceWorker.addEventListener("controllerchange", () => { window.updated = true; }, { once: true });
   });
 
-  release = 12;
+  release = 13;
   await first.evaluate(async () => {
     const registration = await navigator.serviceWorker.ready;
     await registration.update();
   });
-  await expect.poll(() => first.evaluate(() => caches.keys())).toEqual([`zahid-tech-shell-${origin}-v12`]);
+  await expect.poll(() => first.evaluate(() => caches.keys())).toEqual([`zahid-tech-shell-${origin}-v13`]);
   await expect.poll(() => second.evaluate(() => window.updated)).toBe(true);
   for (const path of Object.keys(shellAssets).filter(path => path !== "/" && path !== "/sw.js")) {
-    assert.ok(requested.has(`${path}?shell=v12`), `Missing versioned shell request for ${path}`);
+    assert.ok(requested.has(`${path}?shell=v13`), `Missing versioned shell request for ${path}`);
   }
-  await expect(first).toHaveTitle("ZaHiD Tech v11 fixture");
-  await expect(second).toHaveTitle("ZaHiD Tech v11 fixture");
+  await expect(first).toHaveTitle("ZaHiD Tech v12 fixture");
+  await expect(second).toHaveTitle("ZaHiD Tech v12 fixture");
   await context.setOffline(true);
   await second.reload();
   await expect(second.getByRole("heading", { name: "ZaHiD Tech", exact: true })).toBeVisible();

@@ -52,7 +52,12 @@
           <span id="liveBadge" class="live-badge" hidden>LIVE</span>
         </div>
         <div class="reading">
-          <strong id="pinName">No pins yet</strong>
+          <div class="pin-summary">
+            <strong id="pinName">No pins yet</strong>
+            <small id="pinArea" class="pin-area" hidden></small>
+            <small id="pinCustom" class="pin-custom" hidden></small>
+            <small id="pinLookupState" class="pin-lookup-state" hidden></small>
+          </div>
           <div class="distance"><strong id="distance">Save your location</strong><small id="metric">Tap the save button on the map</small></div>
         </div>
       </section>
@@ -70,6 +75,7 @@
       </div>
       <button id="copyDestination" type="button" hidden>Copy destination coordinates</button>
       <p id="message" class="message" role="status"></p>
+      <p id="postcodeProgress" class="message" role="status"></p>
       <p id="notice" class="notice" role="status" aria-atomic="true"></p>
     </div>
   </main>
@@ -77,6 +83,7 @@
   <dialog id="savedDialog" aria-labelledby="savedTitle">
     <div class="dialog-heading"><h2 id="savedTitle">Saved pins</h2><button data-close="savedDialog" aria-label="Close saved pins">×</button></div>
     <div class="list-actions"><button id="auto">Use nearest automatically</button><button id="fit">Show All on Map</button></div>
+    <button id="savedPostcodeSettings" type="button" aria-haspopup="dialog">Postcode lookup</button>
     <p id="empty">Tap the save button on the map to save your first pin.</p>
     <ol id="pinList"></ol>
     <button id="resetNumbering" type="button">Reset Pin Numbering</button>
@@ -123,9 +130,22 @@
     <div class="dialog-heading"><h2 id="settingsTitle">Settings</h2><button data-close="settingsDialog" aria-label="Close settings">×</button></div>
     <button id="manage" class="manage">Saved pins</button>
     <button id="showAllPins" type="button" role="switch" aria-checked="false">Show All Saved Pins<span class="switch" aria-hidden="true"></span></button>
+    <button id="postcodeSettings" type="button" aria-haspopup="dialog">Postcode lookup</button>
     <h3>Install on iPhone</h3>
     <p>Open ZaHiD Tech in Safari, tap Share, then Add to Home Screen.</p>
     <p>Pins are stored on this device. OpenStreetMap tiles require an internet connection.</p>
+  </dialog>
+
+  <dialog id="postcodeDialog" aria-labelledby="postcodeTitle">
+    <div class="dialog-heading"><h2 id="postcodeTitle">Postcode lookup</h2><button type="button" data-close="postcodeDialog" aria-label="Close postcode lookup settings">×</button></div>
+    <p>Enable automatic lookups to send the GPS coordinates of saved pins to Postcodes.io over HTTPS. The provider can receive your IP address. The app sends your coordinates without pin numbers or custom names.</p>
+    <p>UK results show the nearest postcode and its area. They are approximate and do not verify a postal address.</p>
+    <p><a href="https://terms.ideal-postcodes.co.uk/website/privacy" target="_blank" rel="noopener noreferrer">Provider privacy policy</a></p>
+    <p id="postcodeStatus" role="status"></p>
+    <div class="list-actions">
+      <button id="togglePostcodes" type="button">Enable postcode lookup</button>
+      <button id="continuePostcodes" type="button" hidden>Continue looking up saved pins</button>
+    </div>
   </dialog>
 </body>
 </html>
