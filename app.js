@@ -1,4 +1,5 @@
 const DB_KEY = "zahid-tech-pins-v1";
+const SHOW_ALL_KEY = "zahid-tech-show-all-pins";
 const BACKUP_VERSION = 1;
 const APP_SHARE_DATA = {
   title: "ZaHiD Tech — Pin & Find",
@@ -15,6 +16,9 @@ const fromPosition = ({ coords }) => ({ lat: coords.latitude, lng: coords.longit
 let saved = { pins: [], nextNumber: 1 };
 let latestLiveFix;
 let map, gpsDot, accuracyRing, here, watchId, activeNumber, noticeTimer;
+let destinationMarker, destinationIconKey, destination;
+let showAllPins = false;
+let fittedInitialPair = false;
 let live = true;
 let recenterOnFix = true;
 let pageHidden = false;
@@ -43,6 +47,9 @@ function readSaved() {
     .map(record => {
       const pin = { lat: record?.lat, lng: record?.lng, number: record?.number };
       if (typeof record?.name === "string" && record.name.trim()) pin.name = record.name.trim();
+      for (const field of ["postcode", "area"]) {
+        if (typeof record?.[field] === "string") pin[field] = record[field];
+      }
       return pin;
     })
     .filter(isValidPin);
@@ -58,7 +65,6 @@ function refreshSaved() {
   try {
     saved = readSaved();
     if (!saved.pins.some(pin => pin.number === manualNumber)) manualNumber = null;
-    syncMarkers();
     render();
     if ($("savedDialog").open) renderList();
   } catch {
@@ -70,7 +76,6 @@ function writeSaved(next, resetSelection = false) {
   localStorage.setItem(DB_KEY, JSON.stringify(next));
   saved = next;
   if (resetSelection || !saved.pins.some(pin => pin.number === manualNumber)) manualNumber = null;
-  syncMarkers();
   render();
   if ($("savedDialog").open) renderList();
 }
@@ -110,7 +115,7 @@ function navigationUrl(point, app) {
 function notifyNearest(pin) {
   clearTimeout(noticeTimer);
   $("notice").classList.toggle("visible", Boolean(pin));
-  $("notice").textContent = pin ? `Pin ${pin.number} is now\nyour nearest location` : "";
+  $("notice").textContent = pin ? `Pin ${pin.number} is now your nearest location` : "";
   if (pin) noticeTimer = setTimeout(() => {
     $("notice").classList.remove("visible");
     $("notice").textContent = "";
@@ -120,16 +125,12 @@ function notifyNearest(pin) {
 function render() {
   const manual = saved.pins.find(pin => pin.number === manualNumber);
   const nearest = !manual && here ? nearestPin(saved.pins, here) : null;
-  const destination = manual || nearest;
+  destination = manual || nearest;
   const number = destination?.number;
-
-  if (number !== activeNumber) {
-    markers.get(activeNumber)?.getElement()?.classList.remove("is-active");
-    markers.get(activeNumber)?.setZIndexOffset(0);
-    markers.get(number)?.getElement()?.classList.add("is-active");
-    markers.get(number)?.setZIndexOffset(500);
-    activeNumber = number;
-  }
+  activeNumber = number;
+  syncMarkers();
+  if (map && here && destination && !fittedInitialPair) fitDestination();
+  $("fitDestination").disabled = !map || (!here && !destination);
   if (nearest?.number !== announcedNearest) {
     announcedNearest = nearest?.number;
     notifyNearest(nearest);
@@ -166,6 +167,40 @@ function fitPins() {
   map.fitBounds(saved.pins.map(coordinates), { paddingTopLeft: [32, 145], paddingBottomRight: [65, 83], maxZoom: 16 });
 }
 
+function destinationDiameter(number) {
+  return Math.max(42, String(number).length * 8 + 10);
+}
+
+function fitDestination() {
+  if (!map) return;
+  if (here && destination) {
+    fittedInitialPair = true;
+    const mapBox = $("map").getBoundingClientRect();
+    const liveBox = $("liveToggle").getBoundingClientRect();
+    const saveBox = $("saveBtn").getBoundingClientRect();
+    const recenterBox = $("recenter").getBoundingClientRect();
+    const radius = destinationDiameter(destination.number) / 2;
+    const side = Math.max(55, radius + 8);
+    const top = liveBox.bottom - mapBox.top + radius + 23;
+    const bottom = mapBox.bottom - saveBox.top + radius + 8;
+    const verticalScale = Math.min(1, (mapBox.height - 24) / (top + bottom));
+    map.fitBounds([coordinates(here), coordinates(destination)], {
+      paddingTopLeft: [side, top * verticalScale],
+      paddingBottomRight: [Math.max(side, mapBox.right - recenterBox.left + radius + 4), bottom * verticalScale],
+      maxZoom: 16,
+      animate: false
+    });
+  } else if (here || destination) {
+    map.setView(coordinates(here || destination), Math.max(map.getZoom(), 14), { animate: false });
+  }
+}
+
+function showDestinationOnMap() {
+  if (!map) return;
+  fitDestination();
+  $("map").scrollIntoView();
+}
+
 function initMap() {
   if (!window.L) {
     $("mapStatus").hidden = false;
@@ -174,6 +209,7 @@ function initMap() {
     return;
   }
   map = L.map("map", { zoomControl: false }).setView([51.535, -0.29], 12);
+  map.on("zoomend", separateOverlappingDots);
   map.attributionControl.setPrefix('<a href="https://leafletjs.com/">Leaflet</a>');
   L.tileLayer("https://tile.openstreetmap.de/{z}/{x}/{y}.png", {
     maxNativeZoom: 18,
@@ -187,13 +223,14 @@ function initMap() {
 
 function syncMarkers() {
   if (!map) return;
-  const remaining = new Set(saved.pins.map(pin => pin.number));
+  const visible = showAllPins ? saved.pins.filter(pin => pin.number !== activeNumber) : [];
+  const remaining = new Set(visible.map(pin => pin.number));
   for (const [number, marker] of markers) {
     if (remaining.has(number)) continue;
     marker.remove();
     markers.delete(number);
   }
-  for (const pin of saved.pins) {
+  for (const pin of visible) {
     const label = `Pin ${pin.number}`;
     const existing = markers.get(pin.number);
     if (existing) {
@@ -201,22 +238,64 @@ function syncMarkers() {
       continue;
     }
     const icon = L.divIcon({
-      className: pin.number === activeNumber ? "pin-icon is-active" : "pin-icon",
+      className: "pin-icon",
       html: `<div class="map-pin"><span>${pin.number}</span></div>`,
       iconSize: [30, 30],
       iconAnchor: [15, 36]
     });
-    const marker = L.marker(coordinates(pin), { icon, title: label, alt: label, zIndexOffset: pin.number === activeNumber ? 500 : 0 })
+    const marker = L.marker(coordinates(pin), { icon, title: label, alt: label })
       .addTo(map).on("click", () => selectPin(pin.number));
     markers.set(pin.number, marker);
   }
+
+  if (!destination) {
+    destinationMarker?.remove();
+    destinationMarker = null;
+    destinationIconKey = undefined;
+    return;
+  }
+  const { number } = destination;
+  const label = manualNumber === null ? "NEAREST PIN" : "SELECTED PIN";
+  const title = `${label}: Pin ${number}`;
+  const key = `${label}-${number}`;
+  if (key !== destinationIconKey) {
+    destinationMarker?.remove();
+    const size = destinationDiameter(number);
+    const icon = L.divIcon({
+      className: "destination-icon",
+      html: `<div class="destination-symbol"><span class="destination-label">${label}</span><span class="destination-dot">${number}</span></div>`,
+      iconSize: [size, size],
+      iconAnchor: [size / 2, size / 2]
+    });
+    destinationMarker = L.marker(coordinates(destination), { icon, title, alt: title, zIndexOffset: 500 })
+      .addTo(map).on("click", () => selectPin(number));
+    destinationIconKey = key;
+  } else {
+    destinationMarker.setLatLng(coordinates(destination));
+  }
+  separateOverlappingDots();
+}
+
+function separateOverlappingDots() {
+  const icon = destinationMarker?.getElement();
+  if (!icon || !destination) return;
+  let offset = 0;
+  if (here) {
+    const delta = map.latLngToLayerPoint(coordinates(destination)).subtract(map.latLngToLayerPoint(coordinates(here)));
+    const clearance = destinationDiameter(destination.number) / 2 + 13;
+    if (Math.abs(delta.y) < clearance) {
+      const needed = Math.sqrt(clearance ** 2 - delta.y ** 2) - Math.abs(delta.x);
+      offset = Math.max(0, needed) * (delta.x < 0 ? -1 : 1);
+    }
+  }
+  // Keep the geographic anchor and navigation coordinates intact when both points coincide.
+  icon.style.setProperty("--dot-offset", `${offset}px`);
 }
 
 function selectPin(number) {
   manualNumber = number;
   render();
-  const pin = saved.pins.find(item => item.number === number);
-  if (map && pin) map.setView(coordinates(pin), Math.max(map.getZoom(), 14));
+  showDestinationOnMap();
 }
 
 function updateGPS(position) {
@@ -229,15 +308,20 @@ function updateGPS(position) {
     const accuracy = Math.max(0, position.coords.accuracy || 0);
     if (!gpsDot) {
       accuracyRing = L.circle(point, { radius: accuracy, color: "#e32b37", weight: 1, opacity: .35, fillOpacity: .17, interactive: false }).addTo(map);
-      gpsDot = L.circleMarker(point, { radius: 9, color: "white", weight: 3, fillColor: "#ed141f", fillOpacity: 1, interactive: false }).addTo(map);
+      gpsDot = L.circleMarker(point, { className: "gps-dot", radius: 9, color: "white", weight: 3, fillColor: "#FF0000", fillOpacity: 1, interactive: false }).addTo(map);
     } else {
       accuracyRing.setLatLng(point).setRadius(accuracy);
       gpsDot.setLatLng(point);
     }
-    if (recenterOnFix) map.setView(point, 16, { animate: false });
   }
+  const centerOnGPS = recenterOnFix;
+  const hadInitialPair = fittedInitialPair;
   recenterOnFix = false;
   render();
+  if (map && centerOnGPS) {
+    if (!destination) map.setView(coordinates(here), 16, { animate: false });
+    else if (hadInitialPair) fitDestination();
+  }
 }
 
 function clearGPS() {
@@ -307,7 +391,6 @@ function setLive(enabled) {
 
 function suspendTracking() {
   foregroundVisit++;
-  recenterOnFix = true;
   stopTracking();
   if (live) $("liveDetail").textContent = "GPS tracking paused";
   if ($("saveBtn").disabled) message("");
@@ -378,7 +461,8 @@ $("saveBtn").addEventListener("click", async () => {
 
       const pin = { ...fromPosition(position), number };
       writeSaved({ ...latest, pins: [...latest.pins, pin], nextNumber: number + 1 });
-      if (map) map.setView(coordinates(pin), 16);
+      if (map && here) fitDestination();
+      else if (map) map.setView(coordinates(pin), 16);
       message(`Saved as Pin ${pin.number}.`);
     } catch {
       message("Could not save the pin. Check device storage and try again.");
@@ -514,44 +598,140 @@ function parseBackup(text) {
   return numberingReset ? { pins: restored, nextNumber, numberingReset } : { pins: restored, nextNumber };
 }
 
+function locationFile(content, kind, extension, type) {
+  const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+  return new File([content], `ZaHiD-Tech-${kind}-${timestamp}-${crypto.randomUUID()}.${extension}`, { type });
+}
+
+function backupFile({ pins, ...numbering }) {
+  // Keep the existing JSON backup schema. The map export formats carry postcode and area.
+  const backup = {
+    format: "zahid-tech-saved-locations", version: BACKUP_VERSION,
+    pins: pins.map(({ postcode, area, ...pin }) => pin), ...numbering
+  };
+  return locationFile(JSON.stringify(backup, null, 2), "backup", "json", "application/json");
+}
+
+async function shareOrDownload(file) {
+  const data = { files: [file] };
+  if (typeof navigator.share === "function") {
+    try {
+      if (navigator.canShare?.(data)) {
+        await navigator.share(data);
+        return "shared";
+      }
+    } catch (error) {
+      if (error?.name === "AbortError") return "cancelled";
+    }
+  }
+
+  const link = document.createElement("a");
+  const url = URL.createObjectURL(file);
+  try {
+    link.href = url;
+    link.download = file.name;
+    document.body.append(link);
+    link.click();
+  } finally {
+    link.remove();
+    // Give Safari time to read the file before releasing its URL.
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+  return "downloaded";
+}
+
 $("backupLocations").onclick = async () => {
   const status = $("backupRestoreStatus");
   try {
-    const backup = { format: "zahid-tech-saved-locations", version: BACKUP_VERSION, ...readSaved() };
-    const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
-    const filename = `ZaHiD-Tech-backup-${timestamp}-${crypto.randomUUID()}.json`;
-    const file = new File([JSON.stringify(backup, null, 2)], filename, { type: "application/json" });
-
-    if (navigator.share && navigator.canShare?.({ files: [file] })) {
-      try {
-        await navigator.share({ files: [file] });
-        status.textContent = "Backup shared.";
-        return;
-      } catch (error) {
-        if (error.name === "AbortError") {
-          status.textContent = "Backup cancelled.";
-          return;
-        }
-      }
-    }
-
-    const url = URL.createObjectURL(file);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = filename;
-    document.body.append(link);
-    try {
-      link.click();
-      status.textContent = "Backup download started.";
-    } finally {
-      link.remove();
-      // Give Safari time to read the file before releasing its URL.
-      setTimeout(() => URL.revokeObjectURL(url), 60000);
-    }
+    const result = await shareOrDownload(backupFile(readSaved()));
+    status.textContent = {
+      shared: "Backup shared.", downloaded: "Backup download started.", cancelled: "Backup cancelled."
+    }[result];
   } catch {
     status.textContent = "Could not create a backup.";
   }
 };
+
+function escapeXml(text) {
+  const entities = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;", "\r": "&#13;" };
+  return String(text)
+    .replace(/[^\u0009\u000A\u000D\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu, "")
+    .replace(/[&<>"'\r]/g, character => entities[character]);
+}
+
+function decimalCoordinate(value) {
+  // XML coordinate types require decimal notation, including for very small values.
+  return String(value).replace(/^(-?)(\d)(?:\.(\d+))?e-(\d+)$/, (_, sign, digit, rest = "", power) =>
+    `${sign}0.${"0".repeat(Number(power) - 1)}${digit}${rest}`);
+}
+
+function kmlExport(pins) {
+  const placemarks = pins.map(pin => {
+    const fields = [["Pin Number", pin.number], ["Custom Name", pin.name], ["Postcode", pin.postcode], ["Area", pin.area]];
+    const metadata = fields.filter(([, value]) => value !== undefined).map(([name, value]) =>
+      `<Data name="${name}"><value>${escapeXml(value)}</value></Data>`).join("");
+    return `<Placemark><name>${escapeXml(pin.name ?? `Pin ${pin.number}`)}</name><ExtendedData>${metadata}</ExtendedData><Point><coordinates>${decimalCoordinate(pin.lng)},${decimalCoordinate(pin.lat)}</coordinates></Point></Placemark>`;
+  });
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>ZaHiD Tech Saved Locations</name>\n${placemarks.join("\n")}\n</Document></kml>\n`;
+}
+
+function gpxExport(pins) {
+  const waypoints = pins.map(pin => {
+    const description = [`Pin ${pin.number}`, pin.postcode && `Postcode: ${pin.postcode}`, pin.area && `Area: ${pin.area}`].filter(Boolean).join("\n");
+    // GPX uses [-180, 180). Keep the exact stored spelling separately at the antimeridian.
+    const longitude = pin.lng === 180 ? -180 : pin.lng;
+    const fields = [["pinNumber", pin.number], ["postcode", pin.postcode], ["area", pin.area], ["originalLongitude", pin.lng === 180 ? pin.lng : undefined]];
+    const metadata = fields.filter(([, value]) => value !== undefined).map(([name, value]) =>
+      `<zahid:${name}>${escapeXml(value)}</zahid:${name}>`).join("");
+    return `<wpt lat="${decimalCoordinate(pin.lat)}" lon="${decimalCoordinate(longitude)}"><name>${escapeXml(pin.name ?? `Pin ${pin.number}`)}</name><desc>${escapeXml(description)}</desc><extensions>${metadata}</extensions></wpt>`;
+  });
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="ZaHiD Tech" xmlns="http://www.topografix.com/GPX/1/1" xmlns:zahid="https://zahid-iyaz.github.io/ZaHiD-Tech/gpx/1">\n${waypoints.join("\n")}\n</gpx>\n`;
+}
+
+function csvText(value = "") {
+  const formulaStart = /^[\s\u0000-\u001f\u007f]*[=+@\-＝＋＠－]|^ *[\t\r\n]/u;
+  const safe = formulaStart.test(value) ? `'${value}` : value;
+  return `"${safe.replaceAll('"', '""')}"`;
+}
+
+function csvExport(pins) {
+  const rows = pins.map(pin => [
+    pin.number, csvText(pin.name), decimalCoordinate(pin.lat), decimalCoordinate(pin.lng), csvText(pin.postcode), csvText(pin.area)
+  ].join(","));
+  return `\uFEFFPin Number,Custom Name,Latitude,Longitude,Postcode,Area\r\n${rows.join("\r\n")}\r\n`;
+}
+
+const mapExports = {
+  kml: { serialize: kmlExport, type: "application/vnd.google-earth.kml+xml" },
+  gpx: { serialize: gpxExport, type: "application/gpx+xml" },
+  csv: { serialize: csvExport, type: "text/csv;charset=utf-8" }
+};
+
+async function exportLocations(format) {
+  const status = $("exportStatus");
+  status.textContent = "";
+  try {
+    const data = readSaved();
+    if (!data.pins.length) {
+      status.textContent = "There are no saved locations to export.";
+      return;
+    }
+    const file = format === "json" ? backupFile(data) :
+      locationFile(mapExports[format].serialize(data.pins), "locations", format, mapExports[format].type);
+    const result = await shareOrDownload(file);
+    if (result !== "cancelled") status.textContent = result === "shared" ? "Export shared." : "Export download started.";
+  } catch {
+    status.textContent = "Could not export saved locations. Try again.";
+  }
+}
+
+$("exportLocations").onclick = () => {
+  $("exportStatus").textContent = saved.pins.length ? "" : "There are no saved locations to export.";
+  $("exportDialog").showModal();
+};
+for (const [id, format] of [["exportKml", "kml"], ["exportGpx", "gpx"], ["exportCsv", "csv"], ["exportJson", "json"]]) {
+  $(id).onclick = () => exportLocations(format);
+}
 
 $("restoreLocations").onclick = () => $("restoreFile").click();
 $("restoreFile").onchange = async event => {
@@ -596,6 +776,7 @@ function openSaved() {
 }
 
 $("liveToggle").onclick = () => setLive(!live);
+$("fitDestination").onclick = showDestinationOnMap;
 $("zoomIn").onclick = () => map?.zoomIn(1, { animate: false });
 $("zoomOut").onclick = () => map?.zoomOut(1, { animate: false });
 $("recenter").onclick = () => {
@@ -651,10 +832,13 @@ $("auto").onclick = () => {
   manualNumber = null;
   render();
   $("savedDialog").close();
+  showDestinationOnMap();
 };
 $("fit").onclick = () => {
   $("savedDialog").close();
+  setShowAllPins(true);
   fitPins();
+  $("map").scrollIntoView();
 };
 document.querySelectorAll("[data-close]").forEach(button => {
   button.onclick = () => $(button.dataset.close).close();
@@ -669,13 +853,42 @@ for (const button of appChoices) {
 }
 window.addEventListener("storage", event => {
   if (event.key === DB_KEY || event.key === null) refreshSaved();
+  if (event.key === SHOW_ALL_KEY || event.key === null) readShowAllPins();
 });
 
+function setShowAllPins(enabled) {
+  try {
+    localStorage.setItem(SHOW_ALL_KEY, String(enabled));
+  } catch {
+    message("Could not keep the map display preference on this device.");
+  }
+  showAllPins = enabled;
+  $("showAllPins").setAttribute("aria-checked", String(enabled));
+  render();
+}
+
+function readShowAllPins() {
+  try {
+    showAllPins = localStorage.getItem(SHOW_ALL_KEY) === "true";
+  } catch {
+    showAllPins = false;
+  }
+  $("showAllPins").setAttribute("aria-checked", String(showAllPins));
+  render();
+}
+
+$("showAllPins").onclick = () => setShowAllPins(!showAllPins);
 initMap();
+readShowAllPins();
 refreshSaved();
-fitPins();
 setLive(true);
 
 if ("serviceWorker" in navigator && window.isSecureContext) {
-  navigator.serviceWorker.register("./sw.js").catch(error => console.warn("Offline setup failed", error));
+  navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).then(registration => {
+    function checkForUpdate() {
+      if (document.visibilityState === "visible") registration.update().catch(() => {});
+    }
+    document.addEventListener("visibilitychange", checkForUpdate);
+    window.addEventListener("pageshow", event => { if (event.persisted) checkForUpdate(); });
+  }).catch(error => console.warn("Offline setup failed", error));
 }
