@@ -292,16 +292,27 @@ async function mockGps(page) {
     let watcher;
     let fail;
     let latest;
+    const watchers = [];
     const fix = point => ({
       coords: { latitude: point.lat, longitude: point.lng, accuracy: 9 }, timestamp: Date.now()
     });
     Object.defineProperty(navigator, "geolocation", { value: {
-      watchPosition(callback, onError) { watcher = callback; fail = onError; return 1; },
-      clearWatch() { watcher = undefined; },
+      watchPosition(callback, onError, options) {
+        watchers.push({ callback, options });
+        watcher = callback;
+        fail = onError;
+        return watchers.length;
+      },
+      clearWatch(id) {
+        if (watcher === watchers[id - 1]?.callback) watcher = undefined;
+      },
       getCurrentPosition(callback) { callback(fix(latest)); }
     } });
     window.sendFix = point => { latest = point; watcher(fix(point)); };
     window.sendGpsError = () => fail({ code: 2 });
+    window.gpsWatches = watchers;
+    window.sendWatchFix = (id, point, timestamp = Date.now()) =>
+      watchers[id - 1].callback({ ...fix(point), timestamp });
   });
 }
 
@@ -482,6 +493,89 @@ test("GPS, visibility, manual selection and map fitting stay in sync", async t =
   await page.getByRole("button", { name: "Close saved pins" }).first().tap();
   await expect(pink).toHaveText("9");
   assert.deepEqual(JSON.parse(await storedData(page)), { pins: locations.pins, nextNumber: 23 });
+});
+
+test("fresh GPS centres once per foreground visit while distant pins stay available", async t => {
+  const browser = await launchBrowser();
+  t.after(() => browser.close());
+  const page = await appPage(t, browser, devices["Pixel 7"], rawLocations);
+  await mockGps(page);
+  await page.goto("http://localhost/");
+  const point = { lat: 55.95, lng: -3.19 };
+  const nextPoint = { lat: 55.96, lng: -3.18 };
+  const pink = page.locator(".destination-dot");
+  const red = page.locator(".gps-dot");
+  const zoom = () => page.evaluate(() => map.getZoom());
+  const setVisibility = visible => page.evaluate(visible => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: visible ? "visible" : "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, visible);
+  const pageEvent = name => page.evaluate(name => {
+    window.dispatchEvent(new PageTransitionEvent(name, { persisted: true }));
+  }, name);
+
+  const verifyVisit = async (watchCount, expectedZoom) => {
+    assert.equal(await page.evaluate(() => window.gpsWatches.length), watchCount);
+    assert.equal(await page.evaluate(() => window.gpsWatches.at(-1).options.maximumAge), 0);
+    await page.evaluate(({ point, watchCount }) => {
+      if (watchCount > 1) window.sendWatchFix(watchCount - 1, point);
+      window.sendWatchFix(watchCount, point, Date.now() - 60_000);
+    }, { point, watchCount });
+    await expect(red).toHaveCount(0);
+    await page.evaluate(point => window.sendFix(point), point);
+    await expect(red).toHaveCount(1);
+    assert.deepEqual(await page.evaluate(() => {
+      const { lat, lng } = gpsDot.getLatLng();
+      const offset = map.latLngToContainerPoint(gpsDot.getLatLng()).distanceTo(map.getSize().divideBy(2));
+      return { lat, lng, zoom: map.getZoom(), gpsCentred: offset <= 1,
+        destinationVisible: map.getBounds().contains(destinationMarker.getLatLng()) };
+    }), { ...point, zoom: expectedZoom, gpsCentred: true, destinationVisible: false });
+    await expect(pink).toHaveText("9");
+    await expect(page.locator("#navigate")).toHaveAttribute("aria-disabled", "false");
+    assert.equal(await storedData(page), rawLocations);
+  };
+
+  await verifyVisit(1, await zoom());
+  const initialZoom = await zoom();
+  await page.locator("#zoomIn").tap();
+  assert.equal(await zoom(), initialZoom + 1);
+  await page.locator("#zoomOut").tap();
+  assert.equal(await zoom(), initialZoom);
+  await page.locator("#zoomIn").tap();
+  const changedZoom = await zoom();
+  const panned = await page.evaluate(() => {
+    map.panBy([60, 30], { animate: false });
+    return map.getCenter();
+  });
+  await page.evaluate(point => window.sendFix(point), nextPoint);
+  assert.deepEqual(await page.evaluate(() => map.getCenter()), panned);
+  assert.equal(await zoom(), changedZoom);
+  assert.deepEqual(await page.evaluate(() => gpsDot.getLatLng()), nextPoint);
+
+  await setVisibility(false);
+  await setVisibility(true);
+  await pageEvent("pageshow");
+  await verifyVisit(2, changedZoom);
+
+  await setVisibility(false);
+  await pageEvent("pagehide");
+  await setVisibility(true);
+  await pageEvent("pageshow");
+  await verifyVisit(3, changedZoom);
+
+  await page.locator("#fitDestination").tap();
+  assert.equal(await page.evaluate(() => map.getBounds().contains(gpsDot.getLatLng()) &&
+    map.getBounds().contains(destinationMarker.getLatLng())), true);
+
+  await page.locator("#liveToggle").tap();
+  await setVisibility(false);
+  await setVisibility(true);
+  await pageEvent("pageshow");
+  assert.equal(await page.evaluate(() => window.gpsWatches.length), 3);
+  await expect(red).toHaveCount(0);
+  await page.evaluate(zoom => map.setZoom(zoom, { animate: false }), changedZoom);
+  await page.locator("#liveToggle").tap();
+  await verifyVisit(4, changedZoom);
 });
 
 const ukPin = { number: 1, lat: 51.510123456789, lng: -0.5950123456789, name: "Original name" };
@@ -679,12 +773,12 @@ test("Large collections pause after ten spaced requests and respect a provider t
   assert.equal((await readPins(page))[10].postcode, undefined);
 });
 
-test("The v13 worker updates while two v12 clients remain open and works offline", async t => {
+test("The v14 worker updates while two v13 clients remain open and works offline", async t => {
   const browser = await launchBrowser();
   t.after(() => browser.close());
-  let release = 12;
+  let release = 13;
   const legacyWorker = `
-    const name = \`zahid-tech-shell-\${self.registration.scope}-v12\`;
+    const name = \`zahid-tech-shell-\${self.registration.scope}-v13\`;
     const index = new URL("./index.html", self.registration.scope);
     self.addEventListener("install", event => event.waitUntil(caches.open(name).then(cache => cache.add(index))));
     self.addEventListener("activate", event => event.waitUntil(self.clients.claim()));
@@ -711,8 +805,8 @@ test("The v13 worker updates while two v12 clients remain open and works offline
     }
     const [path, type] = asset;
     let body;
-    if (release === 12 && path === "sw.js") body = legacyWorker;
-    else if (release === 12 && path === "index.html") body = "<!doctype html><title>ZaHiD Tech v12 fixture</title>";
+    if (release === 13 && path === "sw.js") body = legacyWorker;
+    else if (release === 13 && path === "index.html") body = "<!doctype html><title>ZaHiD Tech v13 fixture</title>";
     else body = await readFile(join(__dirname, "..", path));
     response.writeHead(200, { "content-type": type, "cache-control": "max-age=600" }).end(body);
   });
@@ -733,25 +827,25 @@ test("The v13 worker updates while two v12 clients remain open and works offline
   await expect.poll(() => first.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
   const second = await context.newPage();
   await second.goto(origin);
-  await expect(second).toHaveTitle("ZaHiD Tech v12 fixture");
-  assert.deepEqual(await first.evaluate(() => caches.keys()), [`zahid-tech-shell-${origin}-v12`]);
+  await expect(second).toHaveTitle("ZaHiD Tech v13 fixture");
+  assert.deepEqual(await first.evaluate(() => caches.keys()), [`zahid-tech-shell-${origin}-v13`]);
   await second.evaluate(() => {
     window.updated = false;
     navigator.serviceWorker.addEventListener("controllerchange", () => { window.updated = true; }, { once: true });
   });
 
-  release = 13;
+  release = 14;
   await first.evaluate(async () => {
     const registration = await navigator.serviceWorker.ready;
     await registration.update();
   });
-  await expect.poll(() => first.evaluate(() => caches.keys())).toEqual([`zahid-tech-shell-${origin}-v13`]);
+  await expect.poll(() => first.evaluate(() => caches.keys())).toEqual([`zahid-tech-shell-${origin}-v14`]);
   await expect.poll(() => second.evaluate(() => window.updated)).toBe(true);
   for (const path of Object.keys(shellAssets).filter(path => path !== "/" && path !== "/sw.js")) {
-    assert.ok(requested.has(`${path}?shell=v13`), `Missing versioned shell request for ${path}`);
+    assert.ok(requested.has(`${path}?shell=v14`), `Missing versioned shell request for ${path}`);
   }
-  await expect(first).toHaveTitle("ZaHiD Tech v12 fixture");
-  await expect(second).toHaveTitle("ZaHiD Tech v12 fixture");
+  await expect(first).toHaveTitle("ZaHiD Tech v13 fixture");
+  await expect(second).toHaveTitle("ZaHiD Tech v13 fixture");
   await context.setOffline(true);
   await second.reload();
   await expect(second.getByRole("heading", { name: "ZaHiD Tech", exact: true })).toBeVisible();
