@@ -23,7 +23,6 @@ let latestLiveFix;
 let map, gpsDot, accuracyRing, here, watchId, activeNumber, noticeTimer;
 let destinationMarker, destinationIconKey, destination;
 let showAllPins = false;
-let fittedInitialPair = false;
 let live = true;
 let recenterOnFix = true;
 let pageHidden = false;
@@ -153,7 +152,6 @@ function render() {
   const number = destination?.number;
   activeNumber = number;
   syncMarkers();
-  if (map && here && destination && !fittedInitialPair) fitDestination();
   $("fitDestination").disabled = !map || (!here && !destination);
   $("fit").disabled = !map || (!showAllPins && !saved.pins.length);
   if (nearest?.number !== announcedNearest) {
@@ -207,7 +205,6 @@ function destinationDiameter(number) {
 function fitDestination() {
   if (!map) return;
   if (here && destination) {
-    fittedInitialPair = true;
     const mapBox = $("map").getBoundingClientRect();
     const liveBox = $("liveToggle").getBoundingClientRect();
     const saveBox = $("saveBtn").getBoundingClientRect();
@@ -347,14 +344,11 @@ function updateGPS(position) {
       gpsDot.setLatLng(point);
     }
   }
-  const centerOnGPS = recenterOnFix;
-  const hadInitialPair = fittedInitialPair;
-  recenterOnFix = false;
-  render();
-  if (map && centerOnGPS) {
-    if (!destination) map.setView(coordinates(here), 16, { animate: false });
-    else if (hadInitialPair) fitDestination();
+  if (recenterOnFix) {
+    recenterOnFix = false;
+    map?.setView(coordinates(here), map.getZoom(), { animate: false });
   }
+  render();
 }
 
 function clearGPS() {
@@ -424,6 +418,7 @@ function setLive(enabled) {
 
 function suspendTracking() {
   foregroundVisit++;
+  recenterOnFix = true;
   stopTracking();
   if (live) $("liveDetail").textContent = "GPS tracking paused";
   if ($("saveBtn").disabled) message("");
@@ -440,10 +435,7 @@ window.addEventListener("pagehide", () => {
 });
 window.addEventListener("pageshow", event => {
   pageHidden = false;
-  if (event.persisted) {
-    manualNumber = null;
-    refreshSaved();
-  }
+  if (event.persisted) refreshSaved();
   startTracking();
 });
 
